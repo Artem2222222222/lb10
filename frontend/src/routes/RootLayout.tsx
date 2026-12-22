@@ -56,6 +56,8 @@ export default function RootLayout() {
           <Outlet />
         </main>
       </div>
+      {/* Номер версии «вшит» в сборку при сборке образа: на стенде здесь 1.2.0, при разработке — dev. */}
+      <footer className="footer muted">Версия {import.meta.env.VITE_APP_VERSION ?? 'dev'}</footer>
     </>
   )
 }

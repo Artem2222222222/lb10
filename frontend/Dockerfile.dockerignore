@@ -1,0 +1,12 @@
+# Свой список исключений для frontend/Dockerfile: корневой .dockerignore исключает
+# frontend/ целиком (это правильно для образа Django, но не для образа фронтенда).
+# Схема «всё исключить, затем разрешить нужное» надёжнее перечисления лишнего:
+# случайный файл с секретами в корне не попадёт в контекст сборки.
+*
+!frontend/
+!nginx/default.conf
+frontend/node_modules
+frontend/dist
+frontend/test-results
+frontend/playwright-report
+frontend/.env*
