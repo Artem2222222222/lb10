@@ -559,12 +559,15 @@ docker compose exec web python manage.py seed_catalog
 Тесты фронтенда:
 
 ```bash
-docker compose exec frontend npm test        # Vitest: 36 тестов
-docker compose exec frontend npm run e2e     # Playwright: браузер ставится npx playwright install chromium
+docker compose exec frontend npm test                       # Vitest: 36 тестов
+cd frontend && E2E_BASE_URL=https://localhost npm run e2e   # Playwright на стенде (лабораторная №10)
+docker compose exec frontend npm run e2e                    # Playwright на dev-сервере Vite
 ```
 
-E2E-тесты идут против запущенного магазина (`docker compose up -d`) и меняют данные
-разработки: оформляют и отменяют заказы.
+E2E-тесты идут против запущенного магазина и меняют его данные: оформляют и отменяют заказы.
+Браузер ставится один раз командой `npx playwright install chromium`; адрес стенда
+переопределяется переменной `E2E_BASE_URL`, а самоподписанный сертификат стенда
+Playwright принимает благодаря `ignoreHTTPSErrors: true`.
 
 ### Покрытие
 
@@ -573,10 +576,96 @@ docker compose exec web coverage run manage.py test --settings=config.settings.t
 docker compose exec web coverage report
 ```
 
-Текущий результат: **122 теста**, покрытие **94 %** (миграции, тесты и настройки в процент не
+Текущий результат: **227 тестов**, покрытие **97 %** (миграции, тесты и настройки в процент не
 входят). `seed_catalog` намеренно не покрыт — это команда наполнения демо-данными.
 Отдельно покрыта ветка «SMTP недоступен»: письмо не уходит, ошибка попадает в лог, а заказ
 остаётся созданным (`orders/tests/test_notifications.py`).
+
+## Фронтенд на прод-стенде (лабораторная №10)
+
+### Разработка: Vite в контейнере
+
+Сервис `frontend` в `docker-compose.yml` — это `node:24-slim` с примонтированным `frontend/`
+и отдельным томом `frontend_node_modules`: нативные модули (rolldown, oxlint, esbuild)
+собраны под Linux и с хостовыми не смешиваются.
+
+```bash
+docker compose up -d          # db, web, mailpit, frontend
+# при первом запуске сервис сам выполняет npm ci и поднимает Vite
+```
+
+Vite отдаёт модули по одному с HMR на <http://localhost:5173> и проксирует `/api` и `/media`
+в `web:8000` (переменная `VITE_PROXY_TARGET`, `changeOrigin: false` — иначе Django увидел бы
+`Host: web:8000` и ответил `DisallowedHost`).
+
+Типы API руками не пишут: `src/api/schema.d.ts` генерируется из схемы OpenAPI бэкенда.
+После любой правки API их обновляют на хосте (Django опубликован на 8000):
+
+```bash
+cd frontend && npm run api:types    # openapi-typescript → src/api/schema.d.ts
+```
+
+### Сборка образа и стенд
+
+`frontend/Dockerfile` — многоэтапный: на `node:24-slim` выполняются `npm ci` и `npm run build`,
+в итоговый `nginx:1.29-alpine` копируются только `dist` и `nginx/default.conf`
+(около 93 МБ, ни Node.js, ни `node_modules` внутри нет). Контекст сборки — корень репозитория,
+исключения перечислены в `frontend/Dockerfile.dockerignore`. Версия передаётся аргументом
+сборки и попадает в подвал страницы:
+
+```bash
+docker compose -f docker-compose.prod.yml --env-file .env.prod build nginx
+docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+curl -k https://localhost/healthz/        # {"status": "ok", "version": "1.2.0"}
+```
+
+| Что | Как настроено в `nginx/default.conf` |
+|---|---|
+| адреса SPA (`/cart`, `/products/bk-001`) | `try_files $uri /index.html` |
+| файлы сборки `/assets/*` | `Cache-Control: public, max-age=31536000, immutable`, нет файла — честный `=404` |
+| `index.html` | `Cache-Control: no-cache`: после релиза браузер не возьмёт старую страницу |
+| `/api/`, `/admin/`, `/healthz/` | проксируются в Django с `Host` и `X-Forwarded-Proto` |
+| `/static/`, `/media/` | отдаются с томов `static_data` и `media_data` |
+| CSP и заголовки безопасности | только у SPA: `default-src 'self'`, без `unsafe-inline` и `unsafe-eval` |
+
+У релиза два образа одной версии — `shop-web:1.2.0` (Django) и `shop-nginx:1.2.0`
+(nginx со сборкой и конфигурацией), поэтому `APP_VERSION` откатывает обе половины сразу.
+
+Zod 4 по умолчанию компилирует схемы через `new Function`, а строгая CSP это запрещает:
+в консоли появлялось нарушение `script-src` (файл `serverErrors-*.js`). В `src/lib/zod.ts`
+стоит `z.config({ jitless: true })`, поэтому политику ослаблять не пришлось; чистую консоль
+стережёт `e2e/csp.spec.ts`.
+
+### Откат, когда изменилась инфраструктура
+
+В 1.2.0 изменился сам `docker-compose.prod.yml`, поэтому откатывают его вместе с кодом:
+
+```bash
+git checkout v1.1.0
+APP_VERSION=1.1.0 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --no-build
+curl -k https://localhost/healthz/          # 1.1.0
+
+git checkout v1.2.0
+docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --no-build
+```
+
+Откат одной переменной с compose-файлом от 1.2.0 не работает: у 1.1.0 сервис `nginx`
+использовал стандартный образ `nginx:1.29-alpine`, а compose от 1.2.0 ищет `shop-nginx:1.1.0`.
+Контейнер `web` пересоздастся, `nginx` — нет, и сайт ляжет с 502 Bad Gateway.
+Миграций между 1.1.0 и 1.2.0 нет, поэтому откатывать базу не нужно.
+
+### Разбиение кода
+
+Страницы входа, регистрации, оформления, заказов, раздел менеджера и форма отзыва
+загружаются отдельными файлами (`lazy` в объекте маршрута и `React.lazy` в карточке товара):
+
+| | До | После |
+|---|---|---|
+| загружается при открытии каталога | 521 КБ (161 КБ gzip) | 382 КБ (120 КБ gzip) |
+| Zod + React Hook Form | в основном файле | `serverErrors-….js` (128 КБ), только со страницами форм |
+
+Каталог и карточка товара остаются в основном файле: это первое, что видит посетитель,
+и задержка на загрузку отдельного файла там не нужна.
 
 ## Структура
 
@@ -586,7 +675,10 @@ accounts/     своя модель пользователя, регистрац
 employees/    приложение «Сотрудники»: модели Employee и Department,
               admin, serializers.py, views.py (ViewSet'ы), urls.py (роутер)
 catalog/      магазин: Category, Product, Review, поиск, фильтры, витрина и API
-docker-compose.yml   сервис db (postgres:16)
+frontend/     SPA на React 19 + TypeScript (Vite), Dockerfile образа стенда
+nginx/        конфигурация стенда: SPA, кэширование, CSP, проксирование API
+docker-compose.yml   окружение разработки: db, web, mailpit, frontend
+docker-compose.prod.yml   стенд: db, migrate, web, nginx (свой образ), mailpit
 requirements/        base.txt и dev.txt
 templates/           общие шаблоны (если появятся); шаблоны магазина — в catalog/templates/
 ```
