@@ -1,7 +1,9 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Controller, useForm } from 'react-hook-form'
-import { z } from 'zod'
+// z берём из общей обёртки: она включает jitless, и консоль на стенде остаётся чистой
+// (CSP без 'unsafe-eval' запрещает Zod компилировать схемы через new Function).
+import { z } from '../lib/zod'
 
 import { api, toApiError } from '../api/client'
 import { productQuery, reviewsQuery } from '../api/queries'

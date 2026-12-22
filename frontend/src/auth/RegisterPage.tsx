@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useForm } from 'react-hook-form'
 import { useNavigate, useSearchParams } from 'react-router'
-import { z } from 'zod'
+import { z } from '../lib/zod'
 
 import { applyServerErrors } from '../lib/serverErrors'
 import { register as registerUser } from './session'

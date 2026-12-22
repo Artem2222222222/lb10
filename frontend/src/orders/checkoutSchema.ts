@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '../lib/zod'
 
 // Схема повторяет правила сервера (orders/validators.py, services.place_order):
 // покупатель видит ошибку сразу, без запроса. Но решающая проверка — серверная:
