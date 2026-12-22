@@ -392,3 +392,9 @@ button.secondary {
   gap: 8px;
   margin-top: 8px;
 }
+
+/* Версия сборки в подвале: на стенде — номер из аргумента сборки образа (VITE_APP_VERSION). */
+.footer {
+  padding: 16px 24px;
+  font-size: 13px;
+}
